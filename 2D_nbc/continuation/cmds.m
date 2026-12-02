@@ -8,11 +8,11 @@ p.nc.ilam = [2, 3];
 p.nc.nq=1;
 p.nc.lammax=70; p.sol.ds=0.1; p.nc.dsmax=0.3;
 %% First branch continuation
-p=setfn(p,'tr'); p=findbif(p);
+%p=setfn(p,'tr'); p=findbif(p);
 %% Switch to droplet branch
 p.sol.ds=+0.1;
 p.nc.dsmax=0.1;
-p=swibra('tr','bpt1','b1',+0.01); p=cont(p,250); 
+p=swibra('tr','bpt1','b1',+0.01); p=cont(p,20); 
 p.sw.bifcheck=0;
 p.sw.foldcheck=1;
 %p.sol.ds=-0.01;

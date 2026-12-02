@@ -7,25 +7,18 @@ import os
 import time
 
 # ------------------------------------------------------------------ user settings
-ha = 0.5            # precursor height
+ha = 1            # precursor height
 FINE = 5            # refinement level at the contact line (try 7 for a convergence check)
 BASE_N = 100        # base mesh N x N -> element size L/BASE_N = 10 for EPS=1e-3
 T_RELAX = 1e5       # relaxation time (c = 0)
-#T_DRIVE = T_RELAX+10      # e.g. switch on the drive afterwards, None = no drive
-#RAMP_TIME = 0.1 
 
-c=0.1
 A=1
 
-try:
-    h_center
-except NameError:
-    h_center = 6.0
 
-try:
-    eps
-except NameError:
-    eps = 0.01
+# Those are the parameters I found to get a very small drop for eps=0.01
+h_center=4
+cont_steps=58
+    
 
 def theta(x,x0,sigma=0.1):
     return 0.5*(1+np.tanh((x-x0)/sigma))
@@ -50,8 +43,6 @@ class ThinFilmEquation(Equations):
         h, v = var_and_test("h")
         p, eta = var_and_test("p")
         x = var("coordinate_x")
-        t = var("time")
-        ramp = theta(t,T_RELAX,RAMP_TIME)
 
         Q = h**3 / (3 * self.mu)                                        # mobility
         dW = A*dwetting_pot(h,ha)
@@ -80,7 +71,7 @@ class ThinFilmProblem(Problem):
         self.h_center = h_center
         self.fine = FINE
         self.base_N = base_N
-        self.L = 1 / eps
+        self.L = 100
         # centre of the drop
         self.xc, self.yc = 0.0, 0.0
         ####Continuation
@@ -101,21 +92,6 @@ class ThinFilmProblem(Problem):
 
         eqs = ThinFilmEquation()
         eqs += TextFileOutput()
-
-        # ---- geometric refinement: element size = (L/base_N) / 2**level
-        graded = [(1.0, F), (2.5, F - 1), (5.0, F - 2), (10.0, F - 3), (20.0, F - 4)]
-
-        # Recompute R. In the relaxation run it is useless as it would give the same value, but after the relaxation hc changes so it would give a better estimate during driving
-        #R = 
-        def refine_target(e):
-            x, y = e.get_Eulerian_midpoint()
-            d = np.sqrt((x - self.xc)**2 + (y - self.yc)**2) - R
-            for dmax, lev in graded:
-                if abs(d) < dmax:
-                    return max(lev, 0)
-            if d < 0:
-                return 2          # smooth interior of the drop
-            return 1 if d < 60 else 0
 
 
         # ---- initial condition: parabolic cap on a film at the equilibrium height
@@ -143,6 +119,7 @@ class ThinFilmProblem(Problem):
 
         # Continuation
         eqs += IntegralObservables(V1_integral=var("h")-ha)
+        eqs += IntegralObservables(c1=var("h")*theta(dot(r,r)**0.5,L/2,sigma=0.00001)/(2*pi*L/2))
         eqs += IntegralObservables(liq1_comx=var("coordinate_x")*(var("h")-ha)/self.get_global_parameter("V1"))
         eqs += IntegralObservables(liq1_comy=var("coordinate_y")*(var("h")-ha)/self.get_global_parameter("V1"))
         #eqs += IntegralObservables(h_edge=var("h"), _len=1) @ "outer_boundary"
@@ -172,9 +149,9 @@ class ThinFilmProblem(Problem):
             #    _inv_h-2*hout*_inv_h2+hout**2*_inv_h3
         )
         
-
-        eqs += IntegralObservables(_area=self.L**2,_h_integral=var("h")-ha,_h_sqr_integral=(var("h")-ha)**2)
-        eqs += IntegralObservables(l2norm=lambda _area,_h_sqr_integral : 1/_area*square_root(_h_sqr_integral))
+        # For comparison with pde2path continuation (those quantities are proportional to the corresponding terms in pde2path)
+        eqs += IntegralObservables(_hsqr_over_r_integral=(var("h")**2*theta(dot(r,r)**0.5,L/2,sigma=0.00001))/(dot(r,r)**0.5))
+        eqs += IntegralObservables(L2pde2path=lambda _hsqr_over_r_integral : square_root(_hsqr_over_r_integral)/square_root(2*pi))
         #V1_lagr,V2_lagr haave to be adaptive on runtime: global variables
         V1_lagr, V1_lagr_test = self.add_global_dof("V1_lagr", equation_contribution=-self.V1, domain="vol1_constraint", only_for_stationary_solve=True)
         vx_lagr, vx_lagr_test = self.add_global_dof("vx_lagr", equation_contribution=-self.xCOM, domain="vx_constraint", only_for_stationary_solve=True)
@@ -192,7 +169,7 @@ class ThinFilmProblem(Problem):
 
 if __name__ == "__main__":
     with ThinFilmProblem(base_N=BASE_N) as problem:
-        problem.set_output_directory(f"pbc_hc{problem.h_center:g}_cont")
+        problem.set_output_directory(f"continuation_test")
         problem.max_refinement_level = problem.fine
 
         # Stage 1: relaxation without drive
@@ -209,25 +186,9 @@ if __name__ == "__main__":
 
         time.sleep(1)
 
-        n_eig_vct = 10
-        cont_file=open(os.path.join(problem.get_output_directory(),"cont.txt"),"w")
-        def write_to_cont_file():
-            # this one somehow does not work with slepc
-            #eigenvals,eigenvects=problem.solve_eigenproblem(n=n_eig_vct)#number of eigenvalues and igenvectors to compute.
-            vx_num=problem.get_ode("vx_constraint").get_value("vx_lagr")
-            vy_num=problem.get_ode("vy_constraint").get_value("vy_lagr")
-            l2norm = problem.get_mesh("domain").evaluate_all_observables()["l2norm"]
-            print("V1,vx,l2norm = ", problem.V1.value,vx_num,vy_num,l2norm)
-            #h_rms=problem.get_mesh("domain").evaluate_observable("h_rms") # get the root mean square
-            line=[problem.V1.value,vx_num,vy_num,l2norm]#,h_rms,problem.V1.value,problem.V2.value]
-            cont_file.write("\t".join(map(str,line))+"\n")
-            cont_file.flush()
-
-
-        write_to_cont_file() # write the first state
-        ds=1e-4
+        ds=-1e-4
         stop_counter=0
-        while (stop_counter<5):
+        while (stop_counter<cont_steps):
             stop_counter +=1
             ds=problem.arclength_continuation(problem.V1,
                                             step=ds,
@@ -237,28 +198,6 @@ if __name__ == "__main__":
                                             min_ds=1e-13
                                             )
             problem.output()
-            write_to_cont_file() # write the updated state
-        ds=-1e-2
-        stop_counter=0
-        while (stop_counter<500):
-            stop_counter +=1
-            ds=problem.arclength_continuation(problem.V1,
-                                            step=ds,
-                                            spatial_adapt=1,
-                                            max_ds=1e+4,
-                                            newton_solver_tolerance=1e-10,
-                                            min_ds=1e-13
-                                            )
-            problem.output()
-            write_to_cont_file() # write the updated state
-        """
-        problem.fine = 6
-        problem.max_refinement_level = problem.fine
-        # Stage 2 (optional): switch the bulk force on and continue
-        if T_DRIVE is not None:
-            problem.run(endtime=T_DRIVE, startstep=0.01, maxstep=0.1,
-                        temporal_error=1e-1, outstep=0.1, spatial_adapt=problem.fine)
-
-        """
+        
         print(problem.get_mesh("domain").evaluate_all_observables())
         problem.output()
